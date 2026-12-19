@@ -47,4 +47,4 @@ To take a new iOS version: `sudo simvmctl import iphone < ios-iphone.ext4`, then
 
 ## Installing
 
-`host/install.sh`, then `simstream/install.sh`, as root. It takes its secrets once from `~/simvm/secrets/`: `controller.env` (`HOST_TOKEN`, `SIM_PLATFORM_TOKEN`), `agent.env` (`HOST_TOKEN`, `SIM_BUILD_TOKEN`), `tunnel.json`, `tunnel.yml`. The Mac's controller needs the same `SIM_BUILD_TOKEN` in its `.env`; that token can start and read simulator builds and nothing else. `simstream/uninstall.sh` undoes it.
+`host/install.sh`, then `simstream/finish.sh`, as root (it runs `install.sh`, makes both phone snapshots and starts everything). It takes its secrets once from `~/simvm/secrets/`: `controller.env` (`HOST_TOKEN`, `SIM_PLATFORM_TOKEN`), `agent.env` (`HOST_TOKEN`, `SIM_BUILD_TOKEN`), `tunnel.json`, `tunnel.yml`. The Mac's controller needs the same `SIM_BUILD_TOKEN` in its `.env`; that token can start and read simulator builds and nothing else. `simstream/uninstall.sh` undoes it.
