@@ -3,7 +3,8 @@
 set -e; K=$1; I=$(dirname "$0")/../image; C="sudo -n /usr/local/lib/simvm/simvmctl"
 $C gold $K
 for f in mounts.sh:/usr/local/sbin/simvm-mounts x86sim.sh:/etc/profile.d/x86sim.sh; do $C put gold ${f#*:} < $I/${f%%:*}; done
-$C sh gold "KIND=$K; $(cat $I/prep.sh)"
+O=$(mktemp); $C sh gold "KIND=$K; $(cat $I/prep.sh)" | tee $O
+grep -q '^serving' $O && ! grep -q NOT-BOOTED $O || { echo "the $K phone did not come up: no snapshot made, the old one stays"; exit 1; }; rm $O
 # the first install and launch of an app, and the way home, are in every copy's memory
 $C put gold /tmp/w.tgz < $I/warmup-app.tgz; $C sim gold "$(cat $I/warmup.sh)"
 [ -n "$NOFREEZE" ] || $C freeze

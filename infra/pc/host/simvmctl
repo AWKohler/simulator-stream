@@ -204,7 +204,7 @@ if __name__=="__main__":
     elif c=="clean": clean()
     elif c=="serve": serve()
     elif c=="ls": [print(f[:-5],open(f"{D}/state/{f}").read()) for f in sorted(os.listdir(D+"/state")) if not f.startswith(".")]
-    elif c in("sh","sim"): sh(ok(a[0]),a[1],sim=c=="sim",echo=True)
+    elif c in("sh","sim"): sh(ok(a[0]),a[1],300,c=="sim",True)
     elif c=="put":   # the file comes on stdin, so sudo never opens a path for the caller
         import shlex
         s=vs(ok(a[0]),1024); b=sys.stdin.buffer.read(2<<30)

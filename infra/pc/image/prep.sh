@@ -24,7 +24,12 @@ fi
 # the hub turns its stream by this file; the client turns the picture itself, so it is never written
 install -d -o sim -g sim $D/data; rm -f $D/data/orientation*; install -d $D/data/orientation.tmp
 sim "(setsid x86sim aot --device phone1 sim start > ~/start.log 2>&1 &)"; T=$(date +%s)
-for i in $(seq 40); do sleep 2; sim "x86sim aot --device phone1 sim status" | grep -q "  home" && break; done
+# a line each time round: simvmctl gives up on a VM that says nothing for 100 s, and a new Duo's first boot can take longer
+UP=; while [ $(($(date +%s)-T)) -lt 420 ]; do
+  sleep 2; L=$(sim "timeout 30 x86sim aot --device phone1 sim status" | tail -1); echo "$(($(date +%s)-T))s $L"
+  case "$L" in *"  home"*) UP=1; break;; esac
+done
+[ -n "$UP" ] || { echo "NOT-BOOTED"; tail -5 /home/sim/start.log; }
 echo "boot $(($(date +%s)-T))s"; sim "x86sim aot --device phone1 sim status | tail -1; x86sim serve --bg >/dev/null 2>&1; x86sim serve link --control --phone phone1 --ttl 1m | grep -q 't=' && echo serving || echo NOT-SERVING; rm -f ~/start.log"
 if [ "$KIND" = duo ]; then sim "printf 'hinge 180 400\\norientation portrait\\n' | timeout 3 socat -t2 - UNIX-CONNECT:$D/data/simhid.sock"; sleep 4; fi   # sessions begin with it open
 systemctl --failed --no-legend
