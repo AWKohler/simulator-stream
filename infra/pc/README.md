@@ -1,6 +1,6 @@
 # The PC simulator host
 
-A Linux PC (the AI club PC: Ryzen 5800X, 64 GB) that adds iPhone and iPhone Duo simulators to the fleet. It is not Apple hardware: the simulator runs under [x86sim](https://github.com/anshpay/simbox), one phone in one sealed Firecracker VM. It compiles nothing. Apps are built on the Mac, in its macOS build VM, and only the finished `.app` comes here.
+A Linux PC (the AI club PC: Ryzen 5800X, 64 GB) that adds iPhone and iPhone Duo simulators to the fleet. It is not Apple hardware: the simulator runs under [x86sim](https://github.com/x86sim/x86sim), one phone in one sealed Firecracker VM. It compiles nothing. Apps are built on the Mac, in its macOS build VM, and only the finished `.app` comes here.
 
 ```
 Botflow ── https/wss ── Cloudflare tunnel ── controller :8480 ── agent (packages/host-agent/src/x86)
