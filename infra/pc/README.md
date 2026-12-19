@@ -37,7 +37,7 @@ Everything starts by itself after a reboot.
 
 ## New phone images
 
-Sessions are copies of a snapshot of a booted phone. To remake one (about two minutes, running sessions keep the old one):
+Sessions are copies of a snapshot of a booted phone. To remake one (6 to 8 minutes, most of it waiting until iOS has done its after-boot housekeeping, so that the copies do not all do it again; running sessions keep the old one):
 
 ```sh
 ssh aiclub ~/simvm/files/host/make-gold.sh iphone    # or duo

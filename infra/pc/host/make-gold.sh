@@ -7,4 +7,5 @@ O=$(mktemp); $C sh gold "KIND=$K; $(cat $I/prep.sh)" | tee $O
 grep -q '^serving' $O && ! grep -q NOT-BOOTED $O || { echo "the $K phone did not come up: no snapshot made, the old one stays"; exit 1; }; rm $O
 # the first install and launch of an app, and the way home, are in every copy's memory
 $C put gold /tmp/w.tgz < $I/warmup-app.tgz; $C sim gold "$(cat $I/warmup.sh)"
+$C sim gold "$(cat $I/settle.sh)"
 [ -n "$NOFREEZE" ] || $C freeze

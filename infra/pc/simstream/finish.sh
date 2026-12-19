@@ -1,6 +1,6 @@
 #!/bin/bash
 # The whole first installation in one go, run on the PC:  sudo bash ~/simvm/files/simstream/finish.sh
-# Services, the Duo's iOS image, both phone snapshots, the app. About eight minutes; safe to run again. Log: ~/simvm/finish.log
+# Services, the Duo's iOS image, both phone snapshots, the app. About fifteen minutes; safe to run again. Log: ~/simvm/finish.log
 set -euo pipefail
 [[ $EUID == 0 ]] || { echo "run it with sudo"; exit 1; }
 U=ai-club-pc; H=/home/$U/simvm; C=/usr/local/lib/simvm/simvmctl; O=/opt/simstream; D=/var/lib/simvm
