@@ -485,6 +485,11 @@ export const SessionSummary = z.object({
 });
 export type SessionSummary = z.infer<typeof SessionSummary>;
 
+// `device`: an unsigned .ipa. `simulator`: the arm64 simulator .app as a
+// .tar.gz, for a host that runs simulators but cannot compile (a PC).
+export const DeviceBuildTarget = z.enum(['device', 'simulator']);
+export type DeviceBuildTarget = z.infer<typeof DeviceBuildTarget>;
+
 export const DeviceBuildSummary = z.object({
   buildId: z.string(),
   state: DeviceBuildState,
@@ -505,6 +510,13 @@ export const DeviceBuildSummary = z.object({
   ),
   error: z.string().optional(),
   ipaUrl: z.string().nullable(),
+  // What was built: a device .ipa (omitted), or the simulator .app another
+  // host will run (see DeviceBuildTarget).
+  target: DeviceBuildTarget.optional(),
+  // Index of the first entry of `logs` and of the line after the last, counted
+  // over the whole build. `?after=<nextLog>` returns only what is new.
+  firstLog: z.number().optional(),
+  nextLog: z.number().optional(),
 });
 export type DeviceBuildSummary = z.infer<typeof DeviceBuildSummary>;
 
@@ -564,6 +576,20 @@ export type AppStoreSigning = z.infer<typeof AppStoreSigning>;
 export const HostKind = z.enum(['vm', 'bare-metal']);
 export type HostKind = z.infer<typeof HostKind>;
 
+/** What a host can compile. A host that says nothing is a Mac from before this
+ * field: it builds for devices and the App Store, and for its own sessions. */
+export const HostBuilds = z.object({
+  // Device .ipa and App Store builds.
+  device: z.boolean(),
+  // Simulator .apps for sessions running on another host.
+  simulator: z.boolean(),
+});
+export type HostBuilds = z.infer<typeof HostBuilds>;
+
+/** The hardware a host runs on. Omitted: an Apple Mac. */
+export const HostHardware = z.enum(['apple', 'non-apple']);
+export type HostHardware = z.infer<typeof HostHardware>;
+
 export const HostHelloMsg = z.object({
   type: z.literal('hello'),
   hostId: z.string(),
@@ -572,6 +598,11 @@ export const HostHelloMsg = z.object({
     slots: z.number(),
     deviceModels: z.array(DeviceModel),
     kind: HostKind.optional(),
+    // Slots a session on each device takes. Omitted devices take one. (A PC
+    // counts an iPhone Duo as two iPhones: it draws two screens.)
+    deviceCosts: z.record(z.string(), z.number().int().min(1)).optional(),
+    builds: HostBuilds.optional(),
+    hardware: HostHardware.optional(),
   }),
   resources: ResourceReport,
 });
@@ -758,6 +789,14 @@ export const CtrlBuildDeviceMsg = z.object({
       bundleId: z.string().optional(),
     })
     .optional(),
+  // Only sent to hosts that offer `builds.simulator`.
+  target: DeviceBuildTarget.optional(),
+  deviceModel: DeviceModel.optional(),
+});
+// The simulator build is no longer wanted (its session ended).
+export const CtrlCancelBuildMsg = z.object({
+  type: z.literal('cancel_build'),
+  buildId: z.string(),
 });
 
 export const CtrlBuildAppStoreMsg = z.object({
@@ -782,6 +821,7 @@ export const ControllerToHost = z.discriminatedUnion('type', [
   CtrlPingMsg,
   CtrlBuildSessionMsg,
   CtrlBuildDeviceMsg,
+  CtrlCancelBuildMsg,
   CtrlBuildAppStoreMsg,
   CtrlSetOrientationMsg,
 ]);
