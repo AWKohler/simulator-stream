@@ -1,0 +1,5 @@
+[Unit]
+Description=Restart the simulator services
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/systemctl restart simstream-controller.service simstream-agent.service

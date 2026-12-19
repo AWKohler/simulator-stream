@@ -1,0 +1,11 @@
+[Unit]
+Description=VM requests from the simulator agent
+After=var-lib-simvm.mount
+[Socket]
+ListenStream=/run/simvm-ctl.sock
+SocketGroup=simstream
+SocketMode=0660
+Accept=yes
+MaxConnections=32
+[Install]
+WantedBy=sockets.target

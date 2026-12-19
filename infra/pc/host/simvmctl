@@ -1,0 +1,216 @@
+#!/usr/bin/python3 -I
+"""simvmctl: jailed iPhone microVMs. Run as root.
+  import KIND < ext4   the read-only iOS image for KIND (iphone or duo)
+  gold KIND | freeze   cold-boot a VM called "gold" from the base disk; snapshot it as KIND's starting point
+  new ID [KIND]        a fresh isolated phone from that snapshot
+  rm ID | clean | ls | sh ID 'script' | sim ID 'script' | put ID DST < file
+  serve                one request from the simulator agent on stdin (simvm-ctl.socket)
+"""
+import sys,os,re,json,socket,subprocess,time,http.client,pwd,grp,shutil,fcntl
+L="/usr/local/lib/simvm"; D="/var/lib/simvm"; J=D+"/jail"; CG="/sys/fs/cgroup/simvm"; EG="/run/sandbox-egress/egress.sock"
+KINDS={"iphone":{"cpus":6,"mem":8192,"weight":100},"duo":{"cpus":8,"mem":8192,"weight":200}}   # a Duo counts as two phones
+CPUS,MEM,WEIGHT=6,8192,100
+ENV={"PATH":"/usr/sbin:/usr/bin:/sbin:/bin","LANG":"C.UTF-8"}
+def run(*a,**k):
+    r=subprocess.run(a,env=ENV,capture_output=True,text=True,**k)
+    if r.returncode: raise SystemExit(f"{' '.join(a)}: {r.stderr.strip() or r.stdout.strip()}")
+    return r.stdout
+def ok(i):
+    if not re.fullmatch(r"[a-z0-9]{1,10}",i): raise SystemExit("ID: 1-10 lowercase letters or digits")
+    return i
+def kind(k):
+    if k not in KINDS: raise SystemExit("KIND: "+" or ".join(KINDS))
+    return k
+def use(k):
+    global CPUS,MEM,WEIGHT
+    CPUS,MEM,WEIGHT=KINDS[k]["cpus"],KINDS[k]["mem"],KINDS[k]["weight"]
+root=lambda i:f"{J}/firecracker/{i}/root"; st=lambda i:f"{D}/state/{i}.json"
+class U(http.client.HTTPConnection):
+    def __init__(s,p): super().__init__("localhost",timeout=60); s.p=p
+    def connect(s): s.sock=socket.socket(socket.AF_UNIX); s.sock.settimeout(60); s.sock.connect(s.p)
+def api(p,m,path,b=None):
+    c=U(p); c.request(m,path,json.dumps(b) if b is not None else None,{"Content-Type":"application/json"}); r=c.getresponse(); t=r.read().decode()
+    if r.status>=300: raise SystemExit(f"{path}: {r.status} {t}")
+def vs(i,port,t=5):
+    if os.path.islink(root(i)+"/v.sock"): raise SystemExit("v.sock is a link")
+    s=socket.socket(socket.AF_UNIX); s.settimeout(t); s.connect(root(i)+"/v.sock"); s.sendall(b"CONNECT %d\n"%port); b=b""
+    while not b.endswith(b"\n") and len(b)<64:
+        c=s.recv(1)
+        if not c: raise ConnectionError
+        b+=c
+    if not b.startswith(b"OK"): raise ConnectionError
+    return s
+def sh(i,script,t=100,sim=False,echo=False):
+    # what comes back is written by the guest: treat as data, capped at 1 MB
+    s=vs(i,1024); s.settimeout(t)
+    if sim: script="su - sim -c 'bash -s' <<'SIMEOF'\n"+script+"\nSIMEOF"
+    s.sendall((script+"\nexit\n").encode()); b=b""
+    while len(b)<1<<20:
+        c=s.recv(65536)
+        if not c: break
+        b+=c
+        if echo: sys.stdout.buffer.write(c); sys.stdout.flush()
+    return b.decode(errors="replace")
+def slot(i):
+    used=set()
+    for f in os.listdir(D+"/state"):
+        try: used.add(json.load(open(f"{D}/state/{f}"))["slot"])
+        except (FileNotFoundError,ValueError): pass   # being removed or written; its slot is free or held by the lock
+    return next(n for n in range(1,4000) if n not in used)
+def net(i,n):
+    ns,h="sim-"+i,f"sv{n}"; a=n*4; gw,ip=[f"10.200.{(a+k)>>8}.{(a+k)&255}" for k in(1,2)]
+    run("ip","netns","add",ns); run("ip","link","add",h,"type","veth","peer","name","p0","netns",ns)
+    run("ip","addr","add",gw+"/30","dev",h)
+    # into the guest set BEFORE the link comes up: default-drop from the first packet
+    run("nft","add","element","inet","sandbox_host","guest_ifaces","{",h,"}"); run("ip","link","set",h,"up")
+    N=("ip","-n",ns)
+    run(*N,"link","set","lo","up"); run(*N,"addr","add",ip+"/30","dev","p0"); run(*N,"link","set","p0","up"); run(*N,"route","add","default","via",gw)
+    run(*N,"tuntap","add","dev","tap0","mode","tap","user",str(300000+n)); run(*N,"link","set","tap0","address","06:00:ac:1e:00:01"); run(*N,"addr","add","172.30.0.1/30","dev","tap0"); run(*N,"link","set","tap0","up")
+    run("ip","netns","exec",ns,"sysctl","-qw","net.ipv4.ip_forward=1","net.ipv6.conf.all.disable_ipv6=1")
+    run("ip","netns","exec",ns,"nft","add table ip g; add chain ip g gin { type filter hook input priority 0; policy drop; }; add chain ip g gfwd { type filter hook forward priority 0; policy drop; }; add rule ip g gfwd iifname tap0 oifname p0 accept; add rule ip g gfwd iifname p0 oifname tap0 ct state established,related accept; add chain ip g gnat { type nat hook postrouting priority 100; }; add rule ip g gnat oifname p0 masquerade")
+    api(EG,"PUT","/v1/sessions/"+i,{"sessionId":i,"guestIp":ip,"policy":json.load(open("/etc/sandbox-host/egress.json"))["ceiling"]})
+    return ns,h
+def jail(i,n,ns,files):
+    r=root(i); os.makedirs(r,0o750); u=300000+n; w=grp.getgrnam("simvm-web").gr_gid
+    for src,dst,how in files:
+        p=f"{r}/{dst}"
+        if how=="link": os.link(src,p)
+        else: run("cp","--reflink=always",src,p); os.chown(p,u,u); os.chmod(p,0o600)
+    run(L+"/jailer","--id",i,"--exec-file",L+"/firecracker","--uid",str(u),"--gid",str(u),"--chroot-base-dir",J,"--netns","/run/netns/"+ns,"--new-pid-ns",
+        "--cgroup-version","2","--parent-cgroup","simvm","--cgroup",f"memory.max={(MEM+1024)<<20}","--cgroup","memory.swap.max=0","--cgroup","pids.max=256","--cgroup",f"cpu.max={CPUS*100000} 100000","--cgroup",f"cpu.weight={WEIGHT}",
+        "--resource-limit","no-file=4096","--daemonize")
+    s=r+"/run/firecracker.socket"
+    for _ in range(250):
+        if os.path.exists(s): break
+        time.sleep(.02)
+    os.chown(r,u,w); os.chmod(r,0o710)   # the web proxy may pass through to v.sock, nothing else
+    return s
+def expose(i):
+    import stat
+    p=root(i)+"/v.sock"; fd=os.open(p,os.O_PATH|os.O_NOFOLLOW)   # never follow a link the jailed process planted
+    if not stat.S_ISSOCK(os.fstat(fd).st_mode): raise SystemExit("v.sock is not a socket")
+    q=f"/proc/self/fd/{fd}"; os.chown(q,-1,grp.getgrnam("simvm-web").gr_gid); os.chmod(q,0o660); os.close(fd)
+def ready(i,t=60):
+    e=time.time()+t
+    while time.time()<e:
+        try:
+            if "up-ok" in sh(i,f"date -s @{time.time():.3f} >/dev/null; echo up-ok",3): return
+        except OSError: time.sleep(.02)
+    raise SystemExit("VM did not answer")
+def save(i,**k):
+    t=f"{D}/state/.{i}.tmp"
+    with open(t,"w") as f: json.dump(k,f)
+    os.rename(t,st(i))
+def imp(k):
+    # the image comes on stdin, so sudo never opens a path for the caller; holes stay holes
+    p=f"{D}/base/ios-{k}.ext4"; n=0; z=bytes(1<<20)
+    with open(p+".tmp","wb") as f:
+        while (b:=sys.stdin.buffer.read(1<<20)):
+            if b==z[:len(b)]: f.seek(len(b),1)
+            else: f.write(b)
+            n+=len(b)
+        f.truncate(n)
+    if n<1<<30: os.unlink(p+".tmp"); raise SystemExit("not an iOS image")
+    os.chmod(p+".tmp",0o444); os.rename(p+".tmp",p); print(f"{k}: {n>>30} GiB image in place")
+def gold(k):
+    use(k); i="gold"; rm(i,True); n=slot(i); save(i,slot=n,kind=k); ns,h=net(i,n)
+    s=jail(i,n,ns,[(D+"/base/vmlinux","vmlinux","link"),(D+"/base/root.ext4","root.ext4","copy"),(f"{D}/base/ios-{k}.ext4","ios.ext4","link")])
+    api(s,"PUT","/machine-config",{"vcpu_count":CPUS,"mem_size_mib":MEM})
+    api(s,"PUT","/boot-source",{"kernel_image_path":"/vmlinux","boot_args":"reboot=k panic=1 pci=off quiet 8250.nr_uarts=0"})
+    api(s,"PUT","/drives/root",{"drive_id":"root","path_on_host":"/root.ext4","is_root_device":True,"is_read_only":False})
+    api(s,"PUT","/pmem/ios",{"id":"ios","path_on_host":"/ios.ext4","root_device":False,"read_only":True})
+    api(s,"PUT","/network-interfaces/eth0",{"iface_id":"eth0","guest_mac":"06:00:ac:1e:00:02","host_dev_name":"tap0"})
+    api(s,"PUT","/vsock",{"guest_cid":3,"uds_path":"/v.sock"}); api(s,"PUT","/entropy",{})
+    api(s,"PUT","/actions",{"action_type":"InstanceStart"}); t=time.time(); ready(i); expose(i); print(f"gold VM up in {time.time()-t:.1f}s")
+def freeze():
+    i="gold"; k=kind(json.load(open(st(i)))["kind"]); use(k); r=root(i); s=r+"/run/firecracker.socket"; g=f"{D}/gold/{k}"; o=g+".new"
+    sh(i,"sync; fstrim / ; echo 3 > /proc/sys/vm/drop_caches"); api(s,"PATCH","/vm",{"state":"Paused"})
+    api(s,"PUT","/snapshot/create",{"snapshot_type":"Full","snapshot_path":"/state","mem_file_path":"/mem"})
+    shutil.rmtree(o,True); os.makedirs(o,0o755)
+    run("cp","--reflink=always",r+"/root.ext4",o+"/root.ext4"); os.rename(r+"/mem",o+"/mem"); os.rename(r+"/state",o+"/state")
+    for f,m in(("mem",0o444),("state",0o444),("root.ext4",0o600)): os.chown(f"{o}/{f}",0,0); os.chmod(f"{o}/{f}",m)
+    os.link(f"{D}/base/ios-{k}.ext4",o+"/ios.ext4")   # the very image this memory was taken with
+    with open(o+"/meta","w") as f: json.dump({"cpus":CPUS,"mem":MEM},f)
+    shutil.rmtree(g,True); os.rename(o,g); rm(i,True); print(k,"snapshot saved")
+def new(i,k,wait=True,cap=0):
+    global CPUS,MEM
+    g=f"{D}/gold/{k}"; use(k); m=json.load(open(g+"/meta")); CPUS,MEM=m["cpus"],m["mem"]; t=time.time()
+    with lock():   # slot and network one at a time; the rest of several starts runs side by side
+        if os.path.exists(st(i)): raise SystemExit("exists")
+        if cap and units()+WEIGHT>cap*100: raise SystemExit("full")
+        n=slot(i); save(i,slot=n,kind=k,created=t)
+        try: ns,h=net(i,n)
+        except BaseException: rm(i,True); raise
+    try:
+        s=jail(i,n,ns,[(g+"/root.ext4","root.ext4","copy"),(g+"/mem","mem","link"),(g+"/state","state","link"),(g+"/ios.ext4","ios.ext4","link")])
+        api(s,"PUT","/snapshot/load",{"snapshot_path":"/state","mem_backend":{"backend_path":"/mem","backend_type":"File"},"resume_vm":True})
+        ready(i); t1=time.time(); expose(i)
+        if wait: sh(i,"x86sim --phone phone1 snapshot --compact >/dev/null",60,True)
+    except BaseException: rm(i,True); raise
+    return t1-t,time.time()-t
+def units():
+    u=0   # the agent's phones only
+    for f in os.listdir(D+"/state"):
+        if re.fullmatch(r"s[0-9a-f]{9}\.json",f): u+=KINDS[json.load(open(f"{D}/state/{f}"))["kind"]]["weight"]
+    return u
+def lock():
+    f=open("/run/simvm.lock","w"); fcntl.flock(f,fcntl.LOCK_EX); return f
+def clean(prefix=""):
+    """VMs do not outlive a reboot, and the agent's do not outlive the agent: forget them all."""
+    for f in os.listdir(D+"/state"):
+        if f.endswith(".json") and not f.startswith(".") and f.startswith(prefix): rm(f[:-5],True)
+def serve():
+    # the agent's whole reach as root: its own VMs (ids s + hex), these four words
+    line=sys.stdin.readline(64).strip(); out=lambda **k: print(json.dumps(k),flush=True)
+    m=re.fullmatch(r"(?:(new) (s[0-9a-f]{9}) (iphone|duo)|(rm) (s[0-9a-f]{9})|(clean)|(kinds))",line)
+    if not m: return out(ok=False,error="bad request")
+    try:
+        if m[1]: a,b=new(m[2],m[3],False,16); out(ok=True,ms=round(b*1000),socket=root(m[2])+"/v.sock")
+        elif m[4]: rm(m[5],True); out(ok=True)
+        elif m[6]: clean("s"); out(ok=True)
+        else: out(ok=True,kinds=[k for k in KINDS if os.path.exists(f"{D}/gold/{k}/meta")])
+    except SystemExit as e: out(ok=False,error=str(e)[:300])
+    except Exception as e: out(ok=False,error=f"{type(e).__name__}: {e}"[:300])
+def rm(i,quiet=False):
+    try: n=json.load(open(st(i)))["slot"]
+    except FileNotFoundError:
+        if quiet: return
+        raise SystemExit("no such VM")
+    c=f"{CG}/{i}"
+    if os.path.exists(c):
+        open(c+"/cgroup.kill","w").write("1")
+        for _ in range(250):
+            if not open(c+"/cgroup.procs").read().strip(): break
+            time.sleep(.02)
+    q=lambda *a: subprocess.run(a,env=ENV,capture_output=True)
+    q("ip","link","del",f"sv{n}"); q("ip","netns","del","sim-"+i); q("nft","delete","element","inet","sandbox_host","guest_ifaces","{",f"sv{n}","}")
+    try: api(EG,"DELETE","/v1/sessions/"+i)
+    except (SystemExit,OSError): pass
+    shutil.rmtree(f"{J}/firecracker/{i}",True)
+    try: os.rmdir(c)
+    except OSError: pass
+    for f in(st(i),D+"/web/"+i):
+        if os.path.exists(f): os.unlink(f)
+if __name__=="__main__":
+    if os.geteuid(): raise SystemExit("run as root")
+    c,*a=sys.argv[1:] or ["help"]
+    if c=="gold":
+        with lock(): gold(kind(a[0]))
+    elif c=="freeze": freeze()
+    elif c=="import": imp(kind(a[0]))
+    elif c=="new":
+        x,y=new(ok(a[0]),kind(a[1] if len(a)>1 else "iphone")); print(f"{a[0]}: VM {x:.2f}s, phone answering {y:.2f}s")
+    elif c=="rm": rm(ok(a[0]))
+    elif c=="clean": clean()
+    elif c=="serve": serve()
+    elif c=="ls": [print(f[:-5],open(f"{D}/state/{f}").read()) for f in sorted(os.listdir(D+"/state")) if not f.startswith(".")]
+    elif c in("sh","sim"): sh(ok(a[0]),a[1],sim=c=="sim",echo=True)
+    elif c=="put":   # the file comes on stdin, so sudo never opens a path for the caller
+        import shlex
+        s=vs(ok(a[0]),1024); b=sys.stdin.buffer.read(2<<30)
+        s.sendall(f"head -c {len(b)} > {shlex.quote(a[1])}; echo got; exit\n".encode()); time.sleep(.3); s.settimeout(90); s.sendall(b); print(s.recv(64))
+    elif c=="link":  # a control link for the hub inside this VM, handed to the proxy only
+        i=ok(a[0]); t=re.search(r"[?&]t=([A-Za-z0-9_-]{16,128})",sh(i,"x86sim serve rotate >/dev/null 2>&1; x86sim serve link --control --phone phone1 --ttl 1d",30,True))
+        if not t: raise SystemExit("the VM gave no link")
+        f=D+"/web/"+i; fd=os.open(f,os.O_WRONLY|os.O_CREAT|os.O_TRUNC|os.O_NOFOLLOW,0o640); os.fchown(fd,0,grp.getgrnam("simvm-web").gr_gid); os.write(fd,t[1].encode()); print("ready")
+    else: print(__doc__)

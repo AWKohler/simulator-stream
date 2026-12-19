@@ -1,0 +1,43 @@
+[Unit]
+Description=Sandbox Host egress policy gateway
+After=network-online.target sandbox-host-firewall.service
+Requires=sandbox-host-firewall.service
+Wants=network-online.target
+
+[Service]
+User=sandbox-egress
+Group=sandbox-egress
+# Private per-service runtime dir (/run/sandbox-egress, 0700). The control
+# socket and policy state live here so only this user and root (which sandboxd
+# runs as) can reach them; the API user cannot, keeping the egress<->runtime
+# control path off-limits to a compromised API.
+RuntimeDirectory=sandbox-egress
+RuntimeDirectoryMode=0700
+Environment=SANDBOX_EGRESS_SOCKET=/run/sandbox-egress/egress.sock
+ExecStart=/usr/local/lib/simvm/egressd
+Restart=on-failure
+RestartSec=2s
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectControlGroups=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectKernelLogs=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+ReadWritePaths=/run/sandbox-egress
+# Resource ceilings: the egress proxy handles hostile guest traffic directly, so
+# cap its memory, task, and file-descriptor use to contain connection/DNS floods
+# even if the in-process limits are exceeded.
+MemoryMax=1G
+TasksMax=4096
+LimitNOFILE=32768
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

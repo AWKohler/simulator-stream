@@ -1,0 +1,9 @@
+#!/bin/bash
+# make-gold.sh KIND: a new starting point for KIND's VMs (iphone | duo). Running VMs keep the old one.
+set -e; K=$1; I=$(dirname "$0")/../image; C="sudo -n /usr/local/lib/simvm/simvmctl"
+$C gold $K
+for f in mounts.sh:/usr/local/sbin/simvm-mounts x86sim.sh:/etc/profile.d/x86sim.sh; do $C put gold ${f#*:} < $I/${f%%:*}; done
+$C sh gold "KIND=$K; $(cat $I/prep.sh)"
+# the first install and launch of an app, and the way home, are in every copy's memory
+$C put gold /tmp/w.tgz < $I/warmup-app.tgz; $C sim gold "$(cat $I/warmup.sh)"
+[ -n "$NOFREEZE" ] || $C freeze
