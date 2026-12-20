@@ -1,0 +1,9 @@
+[Unit]
+Description=Host control channel (vsock, reachable only from the host)
+After=simvm-mounts.service
+[Service]
+ExecStartPre=/sbin/modprobe vmw_vsock_virtio_transport
+ExecStart=/usr/bin/socat VSOCK-LISTEN:1024,fork,reuseaddr EXEC:"/bin/bash -l",stderr
+Restart=always
+[Install]
+WantedBy=multi-user.target

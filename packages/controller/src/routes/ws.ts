@@ -149,6 +149,9 @@ function handleHostConnection(
         // The orchestrator's pickHost() refuses to place tenants there unless
         // ALLOW_BARE_METAL_FALLBACK is enabled.
         kind: msg.capacity.kind ?? 'bare-metal',
+        deviceCosts: msg.capacity.deviceCosts ?? {},
+        builds: msg.capacity.builds ?? { device: true, simulator: false },
+        hardware: msg.capacity.hardware ?? 'apple',
         resources: msg.resources,
         activeSessionIds: new Set(),
         lastHeartbeat: Date.now(),

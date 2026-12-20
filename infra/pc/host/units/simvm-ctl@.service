@@ -1,0 +1,11 @@
+[Unit]
+Description=VM request
+Requires=sandbox-host-firewall.service sandbox-host-egress.service
+After=sandbox-host-firewall.service sandbox-host-egress.service var-lib-simvm.mount
+[Service]
+ExecStart=/usr/local/lib/simvm/simvmctl serve
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+KillMode=process
+TimeoutStartSec=60

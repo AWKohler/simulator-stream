@@ -1,0 +1,6 @@
+[Unit]
+Description=Restart the simulator services after a deploy (see deploy.sh)
+[Path]
+PathModified=/opt/simstream/DEPLOYED
+[Install]
+WantedBy=multi-user.target

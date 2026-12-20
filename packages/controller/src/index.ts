@@ -18,6 +18,9 @@ const PORT = parseInt(process.env.PORT ?? '8080', 10);
 const BIND_HOST = process.env.BIND_HOST ?? '127.0.0.1';
 const HOST_TOKEN = process.env.HOST_TOKEN ?? 'dev-token';
 const PLATFORM_TOKEN = process.env.SIM_PLATFORM_TOKEN ?? null;
+// Lets another simulator host (a PC, which cannot compile) have simulator
+// builds made here, and nothing else.
+const SIM_BUILD_TOKEN = process.env.SIM_BUILD_TOKEN || null;
 const ALLOWED_ORIGINS = (process.env.ALLOWED_ORIGINS ?? '*').split(',').map((s) => s.trim());
 const MAX_BUILD_BODY_BYTES = parseInt(process.env.MAX_BUILD_BODY_MB ?? '50', 10) * 1024 * 1024;
 
@@ -51,6 +54,12 @@ app.get('/health', (_req, res) => {
       id: h.hostId,
       slots: h.slots,
       active: h.activeSessionIds.size,
+      // Slots in use, and what each device costs where that is not one: a
+      // host's room is `slots - used`.
+      used: orch.usedSlots(h),
+      deviceCosts: h.deviceCosts,
+      builds: h.builds,
+      hardware: h.hardware,
       kind: h.kind,
       // Device families the agent can run (e.g. only some hosts have the
       // iPhone Duo). Platforms use it to route a session to a host that can.
@@ -72,6 +81,7 @@ app.use(
   '/api/device-builds',
   deviceBuildRouter(orch, {
     platformToken: PLATFORM_TOKEN,
+    simulatorBuildToken: SIM_BUILD_TOKEN,
     maxBuildBodyBytes: MAX_BUILD_BODY_BYTES,
   }),
 );

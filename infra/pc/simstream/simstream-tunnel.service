@@ -1,0 +1,23 @@
+[Unit]
+Description=Cloudflare tunnel to the simulator controller
+After=network-online.target
+Wants=network-online.target
+[Service]
+DynamicUser=yes
+LoadCredential=tunnel.json:/etc/simstream/tunnel.json
+ExecStart=/usr/local/bin/cloudflared tunnel --no-autoupdate --config /etc/simstream/tunnel.yml run --credentials-file ${CREDENTIALS_DIRECTORY}/tunnel.json
+Restart=always
+RestartSec=5s
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectControlGroups=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+MemoryMax=512M
+[Install]
+WantedBy=multi-user.target
