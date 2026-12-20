@@ -159,6 +159,8 @@ $X uninstall com.botflow.hostcheck >/dev/null 2>&1`,
     await this.warmed;
     if (this.stopping) return;
     const startedAt = Date.now();
+    // duo-sdk (infra/pc/image): an app the Mac built with an older Xcode gets
+    // both of the Duo's screens in full, as one built with Xcode 27.1 does.
     // Both steps are tried again: iOS turns the first one away now and then
     // while its services start ("connection interrupted", "busy").
     const r = await runInGuest(
@@ -166,6 +168,7 @@ $X uninstall com.botflow.hostcheck >/dev/null 2>&1`,
       `set -e
 D=$(mktemp -d); trap 'rm -rf "$D" /tmp/app.tgz' EXIT
 tar xzf /tmp/app.tgz -C "$D"; A=$(find "$D" -mindepth 1 -maxdepth 1 -name '*.app' -type d | head -1); [ -n "$A" ]
+${this.duo ? 'duo-sdk "$A"' : ''}
 try() { for i in 1 2 3 4; do x86sim --phone phone1 "$@" && return; sleep 0.7; done; return 1; }
 try install "$A" || { echo INSTALL-FAILED; exit 3; }
 try launch --terminate-running-process ${bundleId} || { echo LAUNCH-FAILED; exit 4; }`,

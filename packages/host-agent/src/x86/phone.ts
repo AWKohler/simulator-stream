@@ -50,6 +50,9 @@ const HINGE_MIN_MS = 60;
 /** How often a hinge being dragged is given its next target. */
 const HINGE_INTERVAL_MS = 40;
 const STATE_INTERVAL_MS = 33;
+/** The phone reports its hinge some time after the fact: for this long after a
+ * move, what it says is older than what it was told. */
+const HINGE_REPORT_LAG_MS = 1500;
 
 const PHONE_ORIENTATION: Record<DeviceOrientation, string> = {
   portrait: 'portrait',
@@ -169,7 +172,8 @@ export class Phone {
       if (!this.duo) return;
       const changed = s.innerActive !== this.innerLit;
       this.innerLit = s.innerActive;
-      if (s.hinge !== null && !this.hingeMoving() && Math.abs(s.hinge - this.hingeAngle()) > 0.5) {
+      const settled = !this.hingeMoving() && Date.now() - this.hinge.at > this.hinge.ms + HINGE_REPORT_LAG_MS;
+      if (s.hinge !== null && settled && Math.abs(s.hinge - this.hingeAngle()) > 0.5) {
         this.hinge = { from: s.hinge, to: s.hinge, at: 0, ms: 0 };
         this.scheduleState();
       } else if (changed) this.scheduleState();
