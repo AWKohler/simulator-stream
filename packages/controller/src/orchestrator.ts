@@ -22,6 +22,8 @@ import { log, warn } from './log.js';
 
 export interface HostRecord {
   hostId: string;
+  /** Differs after the agent restarted; it then knows nothing of its builds. */
+  bootId?: string;
   slots: number;
   deviceModels: DeviceModel[];
   /** Trust posture broadcast by the host on HELLO. Tenant sessions land on
@@ -82,6 +84,7 @@ export interface DeviceBuildRecord {
   buildId: string;
   state: DeviceBuildState;
   hostId: string | null;
+  hostBootId?: string;
   createdAt: number;
   updatedAt: number;
   scheme?: string;
@@ -98,6 +101,7 @@ export interface AppStoreBuildRecord {
   buildId: string;
   state: AppStoreBuildState;
   hostId: string | null;
+  hostBootId?: string;
   createdAt: number;
   updatedAt: number;
   scheme?: string;
@@ -177,6 +181,7 @@ export class Orchestrator {
       existing.close();
     }
     this.hosts.set(host.hostId, host);
+    if (host.bootId) this.failLostBuilds(host.hostId, host.bootId);
     log(`Host registered: ${host.hostId} slots=${host.slots} kind=${host.kind}`);
     this.placeQueued();
   }
@@ -192,13 +197,9 @@ export class Orchestrator {
     this.hosts.delete(hostId);
     log(`Host unregistered: ${hostId}`);
     // A dropped connection comes back in seconds and the agent goes on building.
-    // One that stays away, or comes back without a word about a build (it was
-    // restarted), has lost it.
-    const lostAt = Date.now();
     setTimeout(() => {
-      if (!this.hosts.has(hostId)) this.failLostBuilds(hostId, lostAt);
+      if (!this.hosts.has(hostId)) this.failLostBuilds(hostId);
     }, 60_000).unref();
-    setTimeout(() => this.failLostBuilds(hostId, lostAt), 10 * 60_000).unref();
     // End any sessions tied to this host.
     for (const sid of host.activeSessionIds) {
       const s = this.sessions.get(sid);
@@ -213,10 +214,10 @@ export class Orchestrator {
     }
   }
 
-  /** Fail this host's unfinished builds that have been silent since `lostAt`. */
-  private failLostBuilds(hostId: string, lostAt: number): void {
+  /** Fail this host's unfinished builds, except those of the run it is in now. */
+  private failLostBuilds(hostId: string, bootId?: string): void {
     const lost = (b: DeviceBuildRecord | AppStoreBuildRecord): boolean =>
-      b.hostId === hostId && b.updatedAt <= lostAt && b.state !== 'succeeded' && b.state !== 'failed';
+      b.hostId === hostId && !(bootId && b.hostBootId === bootId) && b.state !== 'succeeded' && b.state !== 'failed';
     const fail = (b: DeviceBuildRecord | AppStoreBuildRecord): void => {
       b.state = 'failed';
       b.error = 'The Mac building your app disconnected. Try again.';
@@ -278,6 +279,7 @@ export class Orchestrator {
     }
 
     record.hostId = host.hostId;
+    record.hostBootId = host.bootId;
     try {
       host.send({
         type: 'build_device',
@@ -395,6 +397,7 @@ export class Orchestrator {
     }
 
     record.hostId = host.hostId;
+    record.hostBootId = host.bootId;
     try {
       host.send({
         type: 'build_app_store',

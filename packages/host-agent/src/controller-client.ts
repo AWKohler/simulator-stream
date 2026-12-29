@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import os from 'node:os';
 import { WebSocket } from 'ws';
 import {
@@ -9,6 +10,8 @@ import {
   safeParse,
 } from '@sim/shared';
 import { log, warn, err } from './log.js';
+
+const BOOT_ID = randomUUID();
 
 export interface ControllerClientOptions {
   url: string;
@@ -77,6 +80,7 @@ export class ControllerClient {
         type: 'hello',
         hostId: this.opts.hostId,
         hostToken: this.opts.hostToken,
+        bootId: BOOT_ID,
         capacity: {
           slots: this.opts.slots,
           deviceModels: ['iPhone-16-Pro', 'iPad-Pro'],

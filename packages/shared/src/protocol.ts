@@ -442,6 +442,9 @@ export const HostHelloMsg = z.object({
   type: z.literal('hello'),
   hostId: z.string(),
   hostToken: z.string(),
+  /** New for every start of the agent, so a restart can be told from a dropped
+   * connection. Absent from older agents. */
+  bootId: z.string().optional(),
   capacity: z.object({
     slots: z.number(),
     deviceModels: z.array(DeviceModel),

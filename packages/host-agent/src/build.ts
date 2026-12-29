@@ -1,5 +1,5 @@
 import { spawn, type ChildProcess } from 'node:child_process';
-import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { BuildDiagnostic, LogStream } from '@sim/shared';
@@ -477,6 +477,7 @@ export function runDeviceBuild(options: DeviceBuildOptions): DeviceBuildHandle {
     if (!existsSync(appBundlePath)) {
       throw new Error(`Device build succeeded but .app missing at ${appBundlePath}`);
     }
+    assertNoExtensions(appBundlePath);
 
     const installedBundleId = await readAppBundleId(appBundlePath);
     if (installedBundleId && installedBundleId !== project.bundleId) {
@@ -873,6 +874,20 @@ export async function readAppBundleId(appBundlePath: string): Promise<string | n
   if (res.code !== 0) return null;
   const out = res.stdout.trim();
   return out.length > 0 ? out : null;
+}
+
+/**
+ * Companion signs an app with one profile, and every extension needs one of its
+ * own. Say so here rather than after the download.
+ */
+export function assertNoExtensions(appBundlePath: string): void {
+  const plugins = path.join(appBundlePath, 'PlugIns');
+  if (existsSync(plugins) && readdirSync(plugins).some((n) => n.endsWith('.appex'))) {
+    throw new Error(
+      'This app includes an extension, such as a widget. Run on iPhone cannot install apps ' +
+        'with extensions yet. Ask Botflow to remove the extension, then try again.',
+    );
+  }
 }
 
 export interface LaunchCameraInjection {

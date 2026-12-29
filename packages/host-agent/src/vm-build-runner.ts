@@ -48,6 +48,7 @@ import {
   exportOptionsPlist,
   readAppBundleId,
   unlockSigningKeychain,
+  assertNoExtensions,
   type AppStoreBuildHandle,
   type AppStoreBuildOptions,
   type AppStoreBuildResult,
@@ -1354,6 +1355,7 @@ export function runVmDeviceBuild(options: DeviceBuildOptions): DeviceBuildHandle
 
   const done = (async (): Promise<DeviceBuildResult> => {
     const r = await inner.done;
+    assertNoExtensions(r.artifactPath);
     // Package Payload/<App>.app -> .ipa. Keep the bundle's real name inside
     // Payload/ — renaming to the scheme yields a malformed IPA when
     // PRODUCT_NAME differs from the scheme.

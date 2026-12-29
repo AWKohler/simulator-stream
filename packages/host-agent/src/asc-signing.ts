@@ -212,9 +212,12 @@ export async function ensureSigningAssets(
   const bundleLookup = await ascApi(
     auth,
     'GET',
-    `/v1/bundleIds?filter[identifier]=${encodeURIComponent(bundleId)}&limit=1`,
+    // The filter also matches longer ids (com.a.app finds com.a.app.widget).
+    `/v1/bundleIds?filter[identifier]=${encodeURIComponent(bundleId)}&limit=200`,
   );
-  const existingBundle = (bundleLookup.data as AscResource[] | undefined)?.[0];
+  const existingBundle = (bundleLookup.data as AscResource[] | undefined)?.find(
+    (b) => b.attributes?.identifier === bundleId,
+  );
   if (existingBundle) {
     bundleResId = existingBundle.id;
   } else {
