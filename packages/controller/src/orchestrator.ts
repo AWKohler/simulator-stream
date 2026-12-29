@@ -191,6 +191,14 @@ export class Orchestrator {
     if (record && host !== record) return;
     this.hosts.delete(hostId);
     log(`Host unregistered: ${hostId}`);
+    // A dropped connection comes back in seconds and the agent goes on building.
+    // One that stays away, or comes back without a word about a build (it was
+    // restarted), has lost it.
+    const lostAt = Date.now();
+    setTimeout(() => {
+      if (!this.hosts.has(hostId)) this.failLostBuilds(hostId, lostAt);
+    }, 60_000).unref();
+    setTimeout(() => this.failLostBuilds(hostId, lostAt), 10 * 60_000).unref();
     // End any sessions tied to this host.
     for (const sid of host.activeSessionIds) {
       const s = this.sessions.get(sid);
@@ -202,6 +210,32 @@ export class Orchestrator {
         clearTimeout(timer);
         this.pendingStops.delete(sid);
       }
+    }
+  }
+
+  /** Fail this host's unfinished builds that have been silent since `lostAt`. */
+  private failLostBuilds(hostId: string, lostAt: number): void {
+    const lost = (b: DeviceBuildRecord | AppStoreBuildRecord): boolean =>
+      b.hostId === hostId && b.updatedAt <= lostAt && b.state !== 'succeeded' && b.state !== 'failed';
+    const fail = (b: DeviceBuildRecord | AppStoreBuildRecord): void => {
+      b.state = 'failed';
+      b.error = 'The Mac building your app disconnected. Try again.';
+      b.updatedAt = Date.now();
+      log(`Build ${b.buildId.slice(0, 8)} lost with ${hostId}`);
+    };
+    for (const b of this.deviceBuilds.values()) {
+      if (!lost(b)) continue;
+      fail(b);
+      this.scheduleDeviceBuildCleanup(b.buildId);
+    }
+    for (const b of this.appStoreBuilds.values()) {
+      if (!lost(b)) continue;
+      const uploading = b.state === 'uploading';
+      fail(b);
+      if (uploading) {
+        b.error = 'The Mac disconnected while uploading. Look in App Store Connect before you submit again.';
+      }
+      this.scheduleAppStoreBuildCleanup(b.buildId);
     }
   }
 

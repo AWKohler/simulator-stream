@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { BuildDiagnostic, LogStream } from '@sim/shared';
-import { execAsync, execAsSimUser, simUserEnabled } from './util.js';
+import { execAsync, execAsSimUser, shellQuote as q, simUserEnabled } from './util.js';
 import { ensureOrientationShim } from './orientation-shim.js';
 import { log, warn } from './log.js';
 import { parseProjectYml, type ProjectInfo } from './project-yml.js';
@@ -495,7 +495,7 @@ export function runDeviceBuild(options: DeviceBuildOptions): DeviceBuildHandle {
     mkdirSync(payloadDir, { recursive: true });
 
     const copy = await execAsync(
-      `/usr/bin/ditto "${appBundlePath}" "${payloadAppPath}"`,
+      `/usr/bin/ditto ${q(appBundlePath)} ${q(payloadAppPath)}`,
       { timeoutMs: 60_000 },
     );
     if (copy.code !== 0) {
@@ -504,7 +504,7 @@ export function runDeviceBuild(options: DeviceBuildOptions): DeviceBuildHandle {
 
     const ipaPath = path.join(workdir, `${project.scheme}.ipa`);
     const zip = await execAsync(
-      `/usr/bin/ditto -c -k --norsrc --keepParent "Payload" "${ipaPath}"`,
+      `/usr/bin/ditto -c -k --norsrc --keepParent "Payload" ${q(ipaPath)}`,
       { timeoutMs: 60_000, cwd: ipaRoot },
     );
     if (zip.code !== 0) {
@@ -589,7 +589,6 @@ export async function unlockSigningKeychain(
     );
     return;
   }
-  const q = (s: string): string => `'${s.replace(/'/g, `'\\''`)}'`;
   const res = await execAsync(`security unlock-keychain -p ${q(pw)} ${q(kc)}`, {
     timeoutMs: 10_000,
   });
@@ -868,7 +867,7 @@ export async function readAppBundleId(appBundlePath: string): Promise<string | n
   const plist = path.join(appBundlePath, 'Info.plist');
   if (!existsSync(plist)) return null;
   const res = await execAsync(
-    `/usr/bin/plutil -extract CFBundleIdentifier raw -o - -- "${plist}"`,
+    `/usr/bin/plutil -extract CFBundleIdentifier raw -o - -- ${q(plist)}`,
     { timeoutMs: 5_000 },
   );
   if (res.code !== 0) return null;
@@ -897,7 +896,7 @@ export async function installAndLaunch(
 ): Promise<void> {
   // Install into (and launch in) the sim user's simulator. The build ran as the
   // orchestrator but wrote the .app under shared /tmp, so simhost can read it.
-  const installCmd = `xcrun simctl install ${udid} "${appBundlePath}"`;
+  const installCmd = `xcrun simctl install ${udid} ${q(appBundlePath)}`;
   const install = simUserEnabled()
     ? await execAsSimUser(installCmd, { timeoutMs: 60_000 })
     : await execAsync(installCmd, { timeoutMs: 60_000 });
@@ -922,7 +921,7 @@ export async function installAndLaunch(
   if (camera) childEnv.SIMCTL_CHILD_BOTFLOW_CAMERA_URL = camera.cameraUrl;
 
   // --terminate-running-process so a rebuild replaces the previous process cleanly.
-  const launchCore = `xcrun simctl launch --terminate-running-process ${udid} ${bundleId}`;
+  const launchCore = `xcrun simctl launch --terminate-running-process ${udid} ${q(bundleId)}`;
   let launch;
   if (simUserEnabled()) {
     const envPrefix = Object.entries(childEnv)

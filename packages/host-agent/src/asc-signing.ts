@@ -98,17 +98,12 @@ export interface SigningAssets {
 }
 
 /**
- * SHA-1 fingerprints of every VALID "Apple Distribution" identity for a SPECIFIC
- * team in the signing keychain. The 10-char teamId appears in the cert common
- * name (e.g. `Apple Distribution: Acme Inc (ABCDE12345)`), so scoping by it
- * keeps one team's cert from signing another team's app when several accumulate
- * in the shared keychain. `find-identity -v` lists only unexpired, private-key-
- * present identities — exactly the ones we can actually sign with.
+ * Every VALID "Apple Distribution" identity in the signing keychain: SHA-1
+ * fingerprint → the team in its common name (e.g. `Apple Distribution: Acme Inc
+ * (ABCDE12345)`). `find-identity -v` lists only unexpired, private-key-present
+ * identities — exactly the ones we can actually sign with.
  */
-async function keychainTeamDistributionSha1s(
-  keychain: string,
-  teamId: string,
-): Promise<Set<string>> {
+async function keychainDistributionIdentities(keychain: string): Promise<Map<string, string>> {
   const res = await execAsync(
     `security find-identity -v -p codesigning ${q(keychain)}`,
     { timeoutMs: 10_000 },
@@ -122,14 +117,14 @@ async function keychainTeamDistributionSha1s(
         `${(res.stderr || res.stdout).trim().split('\n')[0]}`,
     );
   }
-  const out = new Set<string>();
+  const out = new Map<string, string>();
   for (const line of res.stdout.split('\n')) {
     // e.g.   1) <40-hex sha1> "Apple Distribution: Acme Inc (ABCDE12345)"
     const m = line.match(/^\s*\d+\)\s+([0-9A-Fa-f]{40})\s+"([^"]+)"/);
     if (!m) continue;
     const [, sha1, name] = m;
-    if (name.includes('Apple Distribution') && name.includes(`(${teamId})`)) {
-      out.add(sha1.toUpperCase());
+    if (name.includes('Apple Distribution')) {
+      out.set(sha1.toUpperCase(), name.match(/\(([A-Z0-9]{10})\)$/)?.[1] ?? '');
     }
   }
   return out;
@@ -145,14 +140,19 @@ async function keychainTeamDistributionSha1s(
  * doesn't include ("incompatible profile"). Returns null only when the team has
  * no usable cert (→ caller mints); a transient ASC error propagates so we never
  * mint needlessly against Apple's limited quota.
+ *
+ * The API key only lists its own team's certificates, so a fingerprint match is
+ * enough to stay within the team. The Team ID the user gave is checked against
+ * the match rather than used to find it: a wrong one would otherwise look like
+ * "no certificate yet" and use up another of Apple's few on every attempt.
  */
 async function resolveUsableTeamCert(
   auth: AscAuth,
   teamId: string,
   keychain: string,
 ): Promise<{ certId: string; sha1: string } | null> {
-  const keychainSha1s = await keychainTeamDistributionSha1s(keychain, teamId);
-  if (keychainSha1s.size === 0) return null;
+  const identities = await keychainDistributionIdentities(keychain);
+  if (identities.size === 0) return null;
   const res = await ascApi(auth, 'GET', '/v1/certificates?limit=200');
   const certs = (Array.isArray(res.data) ? res.data : []) as AscResource[];
   for (const c of certs) {
@@ -162,7 +162,15 @@ async function resolveUsableTeamCert(
       .update(Buffer.from(content, 'base64'))
       .digest('hex')
       .toUpperCase();
-    if (keychainSha1s.has(fp)) return { certId: c.id, sha1: fp };
+    const team = identities.get(fp);
+    if (team === undefined) continue;
+    if (team && team !== teamId) {
+      throw new Error(
+        `Your App Store Connect key belongs to team ${team}, but the Team ID saved in Botflow ` +
+          `is ${teamId}. Connect the key again with the right Team ID.`,
+      );
+    }
+    return { certId: c.id, sha1: fp };
   }
   return null;
 }
@@ -408,6 +416,14 @@ async function createDistributionCertificate(opts: {
         type: 'certificates',
         attributes: { certificateType: 'DISTRIBUTION', csrContent },
       },
+    }).catch((e: Error) => {
+      if (!/→ 409\b/.test(e.message)) throw e;
+      log(`certificate refused: ${e.message}`);
+      throw new Error(
+        'Your Apple team already has as many distribution certificates as Apple allows. Revoke ' +
+          'one you no longer use at https://developer.apple.com/account/resources/certificates, ' +
+          'then submit again. Apps already on the App Store are not affected.',
+      );
     });
     const certData = created.data as AscResource | undefined;
     const certId = certData?.id;
