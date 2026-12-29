@@ -28,7 +28,9 @@ with open(path, "rb") as f:
     raw = f.read()
 state = plistlib.loads(raw)
 total = 0
-for part in (state, state.get("today", {})):
+for part in (state, state.get("today")):
+    if not isinstance(part, dict):  # an iPhone without a Today page has an empty list
+        continue
     pages = part.get("iconLists", [])
     for i, page in enumerate(pages):
         pages[i], gone = strip(page)

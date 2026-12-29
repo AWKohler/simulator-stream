@@ -1,7 +1,8 @@
-export X86SIM_APP=/home/sim/.local/share/x86sim/app/0.17.0
+A=/home/sim/.local/share/x86sim/app/$(cat /home/sim/.local/share/x86sim/version)   # written by make-gold.sh
+export X86SIM_APP=$A
 export X86SIM_DARLING_MODE=userns
-export X86SIM_VERSION=0.17.0
-export X86SIM_DARLING_ID=99ef6957f45fa0fb
+export X86SIM_VERSION=${A##*/}
+export X86SIM_DARLING_ID=$(cat $A/DARLING_ID)
 export X86SIM_ROOT=/home/sim/.local/share/x86sim
 export X86SIM_SCRATCH=/home/sim/.cache/x86sim
 export X86SIM_DEVICE=/home/sim/.local/share/x86sim/var/device-a64
@@ -14,4 +15,4 @@ export X86SIM_STATE=/home/sim/.local/share/x86sim/var/run
 export X86SIM_MTLVK=/home/sim/.local/share/x86sim/linux/mtlvk/target/release/mtlvk
 export X86SIM_ARCH=arm64
 export X86SIM_RUNTIME=$(echo /ro/runtimes/ios-*-arm64 | sed s,^/ro,/home/sim/.local/share/x86sim,)/RuntimeRoot
-export PATH=/home/sim/.local/bin:$PATH:/home/sim/.local/share/x86sim/app/0.17.0/bin XDG_RUNTIME_DIR=/run/user/1000 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus
+export PATH=/home/sim/.local/bin:$PATH:$A/bin XDG_RUNTIME_DIR=/run/user/1000 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus

@@ -18,9 +18,9 @@ def w(o):
 w(d); json.dump(d,open(sys.argv[1],"w"),indent=1)
 P
   install -d -o sim -g sim $H/devicemodels; : > $H/devicemodels/V68.usdz   # "has Apple's 3D model": streams both screens at once
-  [ "$(cat $D/model 2>/dev/null)" = "iPhone Duo" ] || { sim "x86sim device delete phone1 --stop >/dev/null 2>&1"; rm -rf $D; }
 fi
-[ -d $D ] || sim "x86sim device create --model '$MODEL' phone1 | tail -1; x86sim gpu phone1 set cpu | tail -1; x86sim aot --device phone1 features preset lean | tail -1; x86sim --phone phone1 fidelity fast | tail -1"
+sim "x86sim device delete phone1 --stop >/dev/null 2>&1"; rm -rf $D   # the base image has a phone of an older version
+[ -d $D ] || sim "x86sim device create --model '$MODEL' phone1 | tail -1; x86sim gpu phone1 set ${GPU:-cpu} | tail -1; x86sim aot --device phone1 features preset lean | tail -1; x86sim --phone phone1 fidelity fast | tail -1"
 if [ "$KIND" = duo ]; then
   # "fast" also halves nothing here but the inner screen's scale (2x: every app a third smaller than on a Mac), so only its
   # cheaper effects are kept. The wallpaper runs: without it the home screen is grey after the first fold.

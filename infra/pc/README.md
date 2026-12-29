@@ -43,7 +43,21 @@ Sessions are copies of a snapshot of a booted phone. To remake one (6 to 8 minut
 ssh aiclub ~/simvm/files/host/make-gold.sh iphone    # or duo
 ```
 
-To take a new iOS version: `sudo simvmctl import iphone < ios-iphone.ext4`, then the above. `image/mkdata.sh` makes the ext4 from an x86sim installation.
+### A new x86sim version
+
+The sealed phones take x86sim and iOS from the copy this computer's own user has. No root is needed:
+
+```sh
+cp x86sim-NEW.AppImage ~/x86sim/ && ~/x86sim/x86sim-NEW.AppImage --version   # installs it beside the old one
+x86sim aot --device iphone build; x86sim aot --device "iPhone Duo" build      # pre-translates each iOS (half a minute)
+~/simvm/files/image/mkios.sh iphone                                           # the read-only iOS disk; then duo
+sudo -n /usr/local/lib/simvm/simvmctl import iphone < ~/simvm/img/ios-iphone.ext4
+NOSETTLE=1 NOFREEZE=1 ~/simvm/files/host/make-gold.sh iphone                   # a VM "gold" to try it in, nothing replaced yet
+```
+
+`image/hubtest.mjs` measures the picture inside that VM the way the agent asks for it (put it and `/opt/simstream/node/bin/node` in with `simvmctl put gold`). Then `make-gold.sh iphone` for real. To go back: keep a copy of `/var/lib/simvm/gold/*/ios.ext4` before importing, point the links in `~/.local/share/x86sim` at the old `app/VERSION`, import and make-gold again.
+
+Measured in one sealed iPhone, dragging Settings without a stop at the agent's settings (880 wide, 60 fps): 0.17.0 21 to 23 fps, 0.22.2 54 to 57. With all 16 slots taken: one busy phone 55 (was 14), three busy 32 each (was 6 to 13). The Duo's big screen, 2.7 times the pixels: 15. x86sim's other CPU renderer (`GPU=vrooom make-gold.sh ...`) is no faster here.
 
 `NOSETTLE=1` skips the waiting, for trying things out; never leave such a snapshot in service.
 
@@ -53,7 +67,7 @@ Three things make the phones look as they do on the Macs:
 - **Same size on the Duo.** x86sim's `fidelity fast` draws the inner screen at 2x instead of 3x, which makes everything a third smaller. The Duo keeps fast's cheaper effects but draws at 3x. The iPhone stays at 2x: its layout is the same, the picture only has fewer pixels.
 - **Home screen.** Widgets are off (about 750 MB a phone) and `image/no-widgets.py` takes them off the home screen, where each would be an empty white box. The Duo's wallpaper runs. The clock is the host's.
 
-What stays different is speed: everything is drawn by the processor. After a fold, the new screen is black for 3 to 4 s while iOS redraws itself; on a Mac it is there at once.
+What stays different is speed: everything is drawn by the processor. After a fold, the new screen is black for about 3 s while iOS redraws itself; on a Mac it is there at once.
 
 ## Installing
 
