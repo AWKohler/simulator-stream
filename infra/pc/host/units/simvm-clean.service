@@ -1,0 +1,13 @@
+[Unit]
+Description=Forget the VMs from before the reboot
+After=var-lib-simvm.mount sandbox-host-egress.service
+Requires=var-lib-simvm.mount
+Before=simstream-agent.service
+ConditionPathExists=!/run/simvm-clean.done
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/lib/simvm/simvmctl clean
+ExecStartPost=/usr/bin/touch /run/simvm-clean.done
+[Install]
+WantedBy=multi-user.target

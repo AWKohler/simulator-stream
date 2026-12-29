@@ -4,6 +4,8 @@ import {
   CAMERA_FRAME_VERSION,
   ControllerToHost,
   type DeviceModel,
+  type HostBuilds,
+  type HostHardware,
   type HostKind,
   type HostToController,
   type ResourceReport,
@@ -21,6 +23,11 @@ export interface ControllerClientOptions {
   kind?: HostKind;
   /** Device families this host can run. Defaults to iPhone and iPad. */
   deviceModels?: DeviceModel[];
+  /** Slots a session on each device takes, where that is not one. */
+  deviceCosts?: Partial<Record<DeviceModel, number>>;
+  /** What this host compiles. Omitted: device builds, as every Mac. */
+  builds?: HostBuilds;
+  hardware?: HostHardware;
   reconnectMs?: number;
   pingMs?: number;
 }
@@ -59,6 +66,9 @@ export class ControllerClient {
       pingMs: 30_000,
       kind: 'bare-metal',
       deviceModels: ['iPhone-16-Pro', 'iPad-Pro'],
+      deviceCosts: {},
+      builds: { device: true, simulator: false },
+      hardware: 'apple',
       ...opts,
     };
     this.handlers = handlers;
@@ -160,6 +170,9 @@ export class ControllerClient {
           slots: this.opts.slots,
           deviceModels,
           kind: this.opts.kind,
+          deviceCosts: this.opts.deviceCosts as Record<string, number>,
+          builds: this.opts.builds,
+          hardware: this.opts.hardware,
         },
         resources: collectResources(),
       });

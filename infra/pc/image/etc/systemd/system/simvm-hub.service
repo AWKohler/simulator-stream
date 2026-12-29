@@ -1,0 +1,9 @@
+[Unit]
+Description=x86sim hub over vsock
+After=simvm-agent.service
+[Service]
+ExecStart=/usr/bin/socat VSOCK-LISTEN:7380,fork,reuseaddr TCP:127.0.0.1:7380
+User=nobody
+Restart=always
+[Install]
+WantedBy=multi-user.target

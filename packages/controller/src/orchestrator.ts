@@ -11,7 +11,10 @@ import {
   type AppStoreSigning,
   type BuildDiagnostic,
   type DeviceBuildState,
+  type DeviceBuildTarget,
   type DeviceModel,
+  type HostBuilds,
+  type HostHardware,
   type HostKind,
   type LogStream,
   type Orientation,
@@ -28,6 +31,11 @@ export interface HostRecord {
    * `kind === 'vm'` hosts only, unless ALLOW_BARE_METAL_FALLBACK=1 is set on
    * the controller. Older agents that omit `kind` default to 'bare-metal'. */
   kind: HostKind;
+  /** Slots a session on each device takes; a device not listed takes one. */
+  deviceCosts: Partial<Record<string, number>>;
+  /** What this host can compile. */
+  builds: HostBuilds;
+  hardware: HostHardware;
   resources: ResourceReport;
   activeSessionIds: Set<string>;
   send: (msg: unknown) => void;
@@ -91,7 +99,11 @@ export interface DeviceBuildRecord {
   diagnostics: BuildDiagnostic[];
   logs: DeviceBuildLogLine[];
   error?: string;
+  /** The .ipa, or for `target: 'simulator'` the .app as a .tar.gz. */
   ipaData?: Buffer;
+  target: DeviceBuildTarget;
+  /** Log lines dropped from the front of `logs`. */
+  logsDropped: number;
 }
 
 export interface AppStoreBuildRecord {
@@ -113,6 +125,10 @@ export interface AppStoreBuildRecord {
 interface PendingBuild {
   tarballBase64: string;
   hints?: { scheme?: string; bundleId?: string };
+}
+
+function slotCost(h: HostRecord, deviceModel: DeviceModel): number {
+  return h.deviceCosts[deviceModel] ?? 1;
 }
 
 export class Orchestrator {
@@ -210,7 +226,14 @@ export class Orchestrator {
     if (!host) return;
     host.lastHeartbeat = Date.now();
     host.resources = resources;
-    host.activeSessionIds = new Set(activeSessions);
+    const active = new Set(activeSessions);
+    // A session placed here that the host has not started yet (it waits for
+    // its build upload) is not in the host's list, but its slot is taken.
+    for (const sid of host.activeSessionIds) {
+      const s = this.sessions.get(sid);
+      if (s && s.hostId === hostId && s.state !== 'ended' && s.state !== 'error') active.add(sid);
+    }
+    host.activeSessionIds = active;
   }
 
   listHosts(): HostRecord[] {
@@ -221,6 +244,8 @@ export class Orchestrator {
   createDeviceBuild(
     tarballBase64: string,
     hints?: { scheme?: string; bundleId?: string },
+    target: DeviceBuildTarget = 'device',
+    deviceModel?: DeviceModel,
   ): DeviceBuildRecord {
     const buildId = randomUUID();
     const record: DeviceBuildRecord = {
@@ -231,13 +256,15 @@ export class Orchestrator {
       updatedAt: Date.now(),
       diagnostics: [],
       logs: [],
+      target,
+      logsDropped: 0,
     };
     this.deviceBuilds.set(buildId, record);
 
-    const host = this.pickDeviceBuildHost();
+    const host = this.pickBuildHost(target);
     if (!host) {
       record.state = 'failed';
-      record.error = 'No host connected for device builds.';
+      record.error = `No host connected for ${target} builds.`;
       record.updatedAt = Date.now();
       this.scheduleDeviceBuildCleanup(buildId);
       return record;
@@ -250,8 +277,9 @@ export class Orchestrator {
         buildId,
         tarballBase64,
         hints,
+        ...(target === 'simulator' ? { target, deviceModel } : {}),
       });
-      log(`Device build ${buildId.slice(0, 8)} queued on ${host.hostId}`);
+      log(`${target === 'simulator' ? 'Simulator' : 'Device'} build ${buildId.slice(0, 8)} queued on ${host.hostId}`);
     } catch (e) {
       record.state = 'failed';
       record.error = `Failed to send build to host: ${(e as Error).message}`;
@@ -264,6 +292,23 @@ export class Orchestrator {
 
   getDeviceBuild(buildId: string): DeviceBuildRecord | null {
     return this.deviceBuilds.get(buildId) ?? null;
+  }
+
+  /** The session that wanted this simulator build is gone: stop compiling it. */
+  cancelSimulatorBuild(buildId: string): void {
+    const record = this.deviceBuilds.get(buildId);
+    if (!record || record.target !== 'simulator') return;
+    if (record.state === 'succeeded') record.ipaData = undefined;
+    if (record.state !== 'queued' && record.state !== 'building') return;
+    record.state = 'failed';
+    record.error = 'Build cancelled.';
+    record.updatedAt = Date.now();
+    try {
+      if (record.hostId) this.hosts.get(record.hostId)?.send({ type: 'cancel_build', buildId });
+    } catch {
+      /* the host is going away, and the build with it */
+    }
+    this.scheduleDeviceBuildCleanup(buildId);
   }
 
   getDeviceBuildArtifact(buildId: string): Buffer | null {
@@ -285,7 +330,8 @@ export class Orchestrator {
     diagnostics?: BuildDiagnostic[];
   }): void {
     const record = this.deviceBuilds.get(msg.buildId);
-    if (!record) return;
+    // (Nothing a host still says about a build that is over changes it.)
+    if (!record || record.state === 'failed' || record.state === 'succeeded') return;
     record.updatedAt = Date.now();
 
     switch (msg.event) {
@@ -300,6 +346,7 @@ export class Orchestrator {
             at: Date.now(),
           });
           if (record.logs.length > this.maxDeviceBuildLogs) {
+            record.logsDropped += record.logs.length - this.maxDeviceBuildLogs;
             record.logs.splice(0, record.logs.length - this.maxDeviceBuildLogs);
           }
         }
@@ -351,7 +398,7 @@ export class Orchestrator {
     };
     this.appStoreBuilds.set(buildId, record);
 
-    const host = this.pickDeviceBuildHost();
+    const host = this.pickBuildHost('device');
     if (!host) {
       record.state = 'failed';
       record.error = 'No host connected for App Store builds.';
@@ -718,6 +765,7 @@ export class Orchestrator {
   private placeQueued(): void {
     // First come, first served — except that a session waiting for a device
     // only some hosts have (the iPhone Duo) does not hold up the ones behind it.
+    const kept = new Set<string>();
     for (let i = 0; i < this.queue.length; ) {
       const sessionId = this.queue[i];
       const s = this.sessions.get(sessionId);
@@ -725,8 +773,13 @@ export class Orchestrator {
         this.queue.splice(i, 1);
         continue;
       }
-      const host = this.pickHost(s.deviceModel);
+      const host = this.pickHost(s.deviceModel, kept);
       if (!host) {
+        // One that takes several slots keeps the free ones of the hosts that
+        // can run it, or smaller sessions behind it would take them for ever.
+        for (const h of this.hosts.values()) {
+          if (h.deviceModels.includes(s.deviceModel) && slotCost(h, s.deviceModel) > 1) kept.add(h.hostId);
+        }
         i++;
         continue;
       }
@@ -782,7 +835,17 @@ export class Orchestrator {
     return false;
   }
 
-  private pickHost(deviceModel: DeviceModel): HostRecord | null {
+  /** Slots in use on a host: a session counts for what its device costs there. */
+  usedSlots(h: HostRecord): number {
+    let used = 0;
+    for (const sid of h.activeSessionIds) {
+      const model = this.sessions.get(sid)?.deviceModel;
+      used += model ? slotCost(h, model) : 1;
+    }
+    return used;
+  }
+
+  private pickHost(deviceModel: DeviceModel, kept: ReadonlySet<string>): HostRecord | null {
     // Two-pass: prefer kind='vm' hosts (the isolation boundary). Only fall
     // back to bare-metal if the operator opted in AND no VM has capacity.
     const pick = (predicate: (h: HostRecord) => boolean): HostRecord | null => {
@@ -790,13 +853,14 @@ export class Orchestrator {
       for (const h of this.hosts.values()) {
         if (!predicate(h)) continue;
         if (!h.deviceModels.includes(deviceModel)) continue;
-        const free = h.slots - h.activeSessionIds.size;
-        if (free <= 0) continue;
+        if (kept.has(h.hostId)) continue;
+        const free = h.slots - this.usedSlots(h);
+        if (free < slotCost(h, deviceModel)) continue;
         if (!best) {
           best = h;
           continue;
         }
-        const bestFree = best.slots - best.activeSessionIds.size;
+        const bestFree = best.slots - this.usedSlots(best);
         // Best-fit: prefer host with the FEWEST free slots (densest packing).
         if (free < bestFree) best = h;
       }
@@ -809,9 +873,10 @@ export class Orchestrator {
     return null;
   }
 
-  private pickDeviceBuildHost(): HostRecord | null {
+  private pickBuildHost(target: DeviceBuildTarget): HostRecord | null {
     let best: HostRecord | null = null;
     for (const host of this.hosts.values()) {
+      if (!host.builds[target]) continue;
       if (!best || host.activeSessionIds.size < best.activeSessionIds.size) {
         best = host;
       }

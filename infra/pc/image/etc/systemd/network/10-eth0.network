@@ -1,0 +1,7 @@
+[Match]
+Name=eth0
+[Network]
+Address=172.30.0.2/30
+Gateway=172.30.0.1
+LinkLocalAddressing=no
+IPv6AcceptRA=no

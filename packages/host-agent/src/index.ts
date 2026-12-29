@@ -1,6 +1,9 @@
 import os from 'node:os';
 import { randomBytes } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { readFileSync, rmSync } from 'node:fs';
+import path from 'node:path';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import { Session } from './session.js';
 import { CameraServer } from './camera-server.js';
 import {
@@ -13,14 +16,15 @@ import {
   duoSupported,
 } from './simulator.js';
 import type { DeviceModel, Orientation } from '@sim/shared';
-import { DUO_DISPLAY_INDEX, encodeVideoFlags } from '@sim/shared';
+import { DUO_DISPLAY_INDEX } from '@sim/shared';
+import { encodeVideoChunk } from './video-chunk.js';
 import { ensureDuoControl } from './duo-control.js';
 import { detect, hasIDB, stopAllCompanions } from './idb.js';
 import { ensureCompiled } from './capturer.js';
 import { ensureFramebufferCapturer } from './framebuffer-capturer.js';
-import { runAppStoreBuild, runDeviceBuild, type AppStoreSigningInput } from './build.js';
+import { BUILDS_ROOT, runAppStoreBuild, runBuild, runDeviceBuild, type AppStoreSigningInput } from './build.js';
 import { selectedBuildBackend } from './build-runner.js';
-import { primeVmBuildPool, runVmAppStoreBuild, runVmDeviceBuild } from './vm-build-runner.js';
+import { primeVmBuildPool, runVmAppStoreBuild, runVmBuild, runVmDeviceBuild } from './vm-build-runner.js';
 import { ControllerClient, type ControllerToHostCmd } from './controller-client.js';
 import { log, warn } from './log.js';
 
@@ -36,6 +40,12 @@ const HOST_KIND = ((): 'vm' | 'bare-metal' => {
   const raw = (process.env.HOST_KIND ?? 'bare-metal').toLowerCase();
   return raw === 'vm' ? 'vm' : 'bare-metal';
 })();
+
+/** The largest .app (as .tar.gz) handed to another host: what fits in one
+ * message to the controller once it is base64. */
+const MAX_REMOTE_APP_BYTES = 72 * 1024 * 1024;
+/** Simulator builds being made for other hosts: how to cancel each. */
+const simulatorBuilds = new Map<string, () => void>();
 
 // session.id → Session, udid pool
 const sessions = new Map<string, Session>();
@@ -176,6 +186,8 @@ async function main(): Promise<void> {
       slots: HOST_SLOTS,
       kind: HOST_KIND,
       deviceModels,
+      // Simulator builds for other hosts only where they compile in a VM.
+      builds: { device: true, simulator: selectedBuildBackend() === 'vm-queue' },
     },
     {
       onCommand: handleCommand,
@@ -213,7 +225,14 @@ async function main(): Promise<void> {
         break;
       }
       case 'build_device':
-        void startDeviceBuild(cmd.buildId, cmd.tarballBase64, cmd.hints);
+        if (cmd.target === 'simulator') {
+          void startSimulatorBuild(cmd.buildId, cmd.tarballBase64, cmd.hints, cmd.deviceModel);
+        } else {
+          void startDeviceBuild(cmd.buildId, cmd.tarballBase64, cmd.hints);
+        }
+        break;
+      case 'cancel_build':
+        simulatorBuilds.get(cmd.buildId)?.();
         break;
       case 'build_app_store':
         void startAppStoreBuild(cmd.buildId, cmd.tarballBase64, cmd.signing, cmd.hints);
@@ -283,6 +302,62 @@ async function main(): Promise<void> {
         event: 'failed',
         message: (e as Error).message,
       });
+    }
+  }
+
+  /**
+   * The app for a session on another host (a PC, which cannot compile): built
+   * as a session's own is, and handed back as a .tar.gz of the .app.
+   */
+  async function startSimulatorBuild(
+    buildId: string,
+    tarballBase64: string,
+    hints?: { scheme?: string; bundleId?: string },
+    deviceModel?: DeviceModel,
+  ): Promise<void> {
+    const startedAt = Date.now();
+    const event = { type: 'device_build_event', buildId } as const;
+    const jobId = `remote-${buildId}`;
+    client.send({ ...event, event: 'started' });
+    try {
+      const build = (selectedBuildBackend() === 'vm-queue' ? runVmBuild : runBuild)({
+        sessionId: jobId,
+        tarballBuf: Buffer.from(tarballBase64, 'base64'),
+        hints,
+        deviceModel,
+        onLog: (line, stream) => client.send({ ...event, event: 'log', line, stream }),
+      });
+      simulatorBuilds.set(buildId, build.cancel);
+      const result = await build.done;
+      const { stdout } = await promisify(execFile)(
+        '/usr/bin/tar',
+        ['--no-xattrs', '--no-mac-metadata', '-czf', '-', '-C', path.dirname(result.appBundlePath), path.basename(result.appBundlePath)],
+        { encoding: 'buffer', maxBuffer: MAX_REMOTE_APP_BYTES },
+      );
+      client.send({
+        ...event,
+        event: 'succeeded',
+        scheme: result.scheme,
+        bundleId: result.bundleId,
+        durationMs: result.durationMs,
+        diagnostics: result.diagnostics,
+        unsigned: true,
+        ipaBase64: stdout.toString('base64'),
+      });
+    } catch (e) {
+      const error = e as Error & { diagnostics?: unknown };
+      warn(`simulator build ${buildId} failed: ${error.message}`);
+      client.send({
+        ...event,
+        event: 'failed',
+        message: error.message,
+        durationMs: Date.now() - startedAt,
+        diagnostics: Array.isArray(error.diagnostics) ? error.diagnostics : undefined,
+      });
+    } finally {
+      simulatorBuilds.delete(buildId);
+      // (A session's workdir is kept for its next build; this one has none.)
+      rmSync(path.join(BUILDS_ROOT, jobId), { recursive: true, force: true });
     }
   }
 
@@ -427,7 +502,7 @@ async function main(): Promise<void> {
 
     session.on('videoChunk', (chunk, display) => {
       client.sendBinary(
-        encodeHostVideoChunk(
+        encodeVideoChunk(
           sessionId,
           chunk.timestampMs,
           chunk.keyframe,
@@ -577,23 +652,6 @@ async function main(): Promise<void> {
   };
   process.on('SIGINT', shutdown);
   process.on('SIGTERM', shutdown);
-}
-
-function encodeHostVideoChunk(
-  sessionId: string,
-  timestampMs: number,
-  keyframe: boolean,
-  payload: Buffer,
-  streamIndex = 0,
-): Buffer {
-  const sid = Buffer.from(sessionId, 'utf8');
-  const header = Buffer.alloc(12 + sid.length);
-  header.writeUInt8(1, 0); // protocol version
-  header.writeUInt8(encodeVideoFlags(keyframe, streamIndex), 1);
-  header.writeUInt16BE(sid.length, 2);
-  header.writeBigUInt64BE(BigInt(Math.max(0, Math.floor(timestampMs))), 4);
-  sid.copy(header, 12);
-  return Buffer.concat([header, payload]);
 }
 
 main().catch((e) => {
