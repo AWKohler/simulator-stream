@@ -1,6 +1,6 @@
 import os from 'node:os';
 import { randomBytes } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { readFileSync, statSync } from 'node:fs';
 import { Session } from './session.js';
 import { CameraServer } from './camera-server.js';
 import {
@@ -21,6 +21,10 @@ import { selectedBuildBackend } from './build-runner.js';
 import { primeVmBuildPool, runVmAppStoreBuild, runVmDeviceBuild } from './vm-build-runner.js';
 import { ControllerClient, type ControllerToHostCmd } from './controller-client.js';
 import { log, warn } from './log.js';
+
+// The controller takes messages up to 100 MiB, and base64 adds a third. A larger
+// one would cost this Mac its connection, again at every reconnect.
+const MAX_IPA_BYTES = 70 * 1024 * 1024;
 
 const CONTROLLER_URL = process.env.CONTROLLER_URL ?? 'ws://127.0.0.1:8080/ws/host';
 const HOST_TOKEN = process.env.HOST_TOKEN ?? 'dev-token';
@@ -300,6 +304,13 @@ async function main(): Promise<void> {
         },
       });
       const result = await build.done;
+      const size = statSync(result.ipaPath).size;
+      if (size > MAX_IPA_BYTES) {
+        const mb = (n: number) => Math.round(n / 1024 / 1024);
+        throw new Error(
+          `The app is too large to install this way: ${mb(size)} MB, and the limit is ${mb(MAX_IPA_BYTES)} MB. Make its images, sounds or videos smaller, or use TestFlight.`,
+        );
+      }
       const ipaBase64 = readFileSync(result.ipaPath).toString('base64');
       client.buildEnded(buildId, {
         type: 'device_build_event',
