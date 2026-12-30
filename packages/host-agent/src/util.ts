@@ -3,6 +3,13 @@ import { exec } from 'node:child_process';
 export const sleep = (ms: number): Promise<void> =>
   new Promise((r) => setTimeout(r, ms));
 
+/**
+ * Single-quote a string for a shell command. Double quotes are not enough for
+ * anything a project names itself (its .app, its bundle id): the shell still
+ * runs `$(…)` and backticks inside them.
+ */
+export const shellQuote = (s: string): string => `'${s.replace(/'/g, `'\\''`)}'`;
+
 export interface ExecResult {
   stdout: string;
   stderr: string;

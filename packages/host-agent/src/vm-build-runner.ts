@@ -48,6 +48,7 @@ import {
   exportOptionsPlist,
   readAppBundleId,
   unlockSigningKeychain,
+  assertNoExtensions,
   type AppStoreBuildHandle,
   type AppStoreBuildOptions,
   type AppStoreBuildResult,
@@ -1354,6 +1355,7 @@ export function runVmDeviceBuild(options: DeviceBuildOptions): DeviceBuildHandle
 
   const done = (async (): Promise<DeviceBuildResult> => {
     const r = await inner.done;
+    assertNoExtensions(r.artifactPath);
     // Package Payload/<App>.app -> .ipa. Keep the bundle's real name inside
     // Payload/ — renaming to the scheme yields a malformed IPA when
     // PRODUCT_NAME differs from the scheme.
@@ -1430,6 +1432,26 @@ export function runVmAppStoreBuild(options: AppStoreBuildOptions): AppStoreBuild
 
     if (cancelled) throw new BuildAborted();
 
+    // ── Certificate + profile, on the HOST ──
+    // First, so that a problem with the user's Apple account shows up in seconds
+    // rather than after the whole build.
+    const p8 = normalizeP8(Buffer.from(signing.p8Base64, 'base64').toString('utf8'));
+    const auth = { keyId: signing.keyId, issuerId: signing.issuerId, p8 };
+    await unlockSigningKeychain(onLog);
+    const { signingIdentity, profileName } = await ensureSigningAssets({
+      auth,
+      teamId: signing.teamId,
+      bundleId: signing.bundleId,
+      appName: hints?.scheme,
+      keychain,
+      keychainPassword,
+      // Cert/CSR scratch (dist.key, dist.p12, …) also goes to trusted scratch.
+      workdir: trusted,
+      onLog,
+    });
+
+    if (cancelled) throw new BuildAborted();
+
     // ── Compile + archive (UNSIGNED) inside the VM ──
     const inner = runVmCompile({
       jobId: `appstore-${buildId}`,
@@ -1451,21 +1473,6 @@ export function runVmAppStoreBuild(options: AppStoreBuildOptions): AppStoreBuild
 
     // ── Sign + export on the HOST (keychain never leaves it) ──
     onPhase('exporting');
-    const p8 = normalizeP8(Buffer.from(signing.p8Base64, 'base64').toString('utf8'));
-    const auth = { keyId: signing.keyId, issuerId: signing.issuerId, p8 };
-    await unlockSigningKeychain(onLog);
-    const { signingIdentity, profileName } = await ensureSigningAssets({
-      auth,
-      teamId: signing.teamId,
-      bundleId: signing.bundleId,
-      appName: r.scheme,
-      keychain,
-      keychainPassword,
-      // Cert/CSR scratch (dist.key, dist.p12, …) also goes to trusted scratch.
-      workdir: trusted,
-      onLog,
-    });
-
     const exportPath = path.join(trusted, 'export');
     const exportPlist = path.join(trusted, 'ExportOptions.plist');
     writeFileSync(

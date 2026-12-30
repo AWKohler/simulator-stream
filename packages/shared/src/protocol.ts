@@ -442,6 +442,9 @@ export const HostHelloMsg = z.object({
   type: z.literal('hello'),
   hostId: z.string(),
   hostToken: z.string(),
+  /** Device and App Store builds the agent is running or has just finished; it
+   * is no longer working on any other. Absent from older agents. */
+  builds: z.array(z.string()).optional(),
   capacity: z.object({
     slots: z.number(),
     deviceModels: z.array(DeviceModel),

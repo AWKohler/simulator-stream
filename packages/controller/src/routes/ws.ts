@@ -156,7 +156,7 @@ function handleHostConnection(
         close: () => ws.close(1000, 'host replaced'),
       };
       registeredHostRecord = record;
-      orch.registerHost(record);
+      orch.registerHost(record, msg.builds);
       log(`Host ${msg.hostId} attached`);
       return;
     }

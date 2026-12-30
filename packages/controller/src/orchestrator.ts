@@ -20,6 +20,10 @@ import {
 } from '@sim/shared';
 import { log, warn } from './log.js';
 
+function hasEnded(b: { state: string }): boolean {
+  return b.state === 'succeeded' || b.state === 'failed';
+}
+
 export interface HostRecord {
   hostId: string;
   slots: number;
@@ -135,6 +139,8 @@ export class Orchestrator {
   // placeQueued until confirmation arrives — preventing the "No free slots"
   // race when a release is followed immediately by another session request.
   private pendingStops = new Map<string, NodeJS.Timeout>();
+  // Hosts that dropped off, until their builds are given up.
+  private lostHostTimers = new Map<string, NodeJS.Timeout>();
   /** Hard cap on how long we'll wait for a host-confirmed stop. */
   private readonly stopGraceMs = 8_000;
 
@@ -170,13 +176,16 @@ export class Orchestrator {
   }
 
   // ── Host registry ─────────────────────────────────────────────────────────
-  registerHost(host: HostRecord): void {
+  registerHost(host: HostRecord, builds?: string[]): void {
+    clearTimeout(this.lostHostTimers.get(host.hostId));
+    this.lostHostTimers.delete(host.hostId);
     const existing = this.hosts.get(host.hostId);
     if (existing) {
       // Reconnect — replace transport, mark queued sessions for placement.
       existing.close();
     }
     this.hosts.set(host.hostId, host);
+    if (builds) this.failLostBuilds(host.hostId, builds);
     log(`Host registered: ${host.hostId} slots=${host.slots} kind=${host.kind}`);
     this.placeQueued();
   }
@@ -191,6 +200,13 @@ export class Orchestrator {
     if (record && host !== record) return;
     this.hosts.delete(hostId);
     log(`Host unregistered: ${hostId}`);
+    // A dropped connection comes back in seconds and the agent goes on building.
+    const timer = setTimeout(() => {
+      this.lostHostTimers.delete(hostId);
+      this.failLostBuilds(hostId);
+    }, 60_000);
+    timer.unref();
+    this.lostHostTimers.set(hostId, timer);
     // End any sessions tied to this host.
     for (const sid of host.activeSessionIds) {
       const s = this.sessions.get(sid);
@@ -202,6 +218,31 @@ export class Orchestrator {
         clearTimeout(timer);
         this.pendingStops.delete(sid);
       }
+    }
+  }
+
+  /** Fail this host's unfinished builds, except those it says it still has. */
+  private failLostBuilds(hostId: string, known: string[] = []): void {
+    const lost = (b: DeviceBuildRecord | AppStoreBuildRecord): boolean =>
+      b.hostId === hostId && !known.includes(b.buildId) && !hasEnded(b);
+    const fail = (b: DeviceBuildRecord | AppStoreBuildRecord): void => {
+      b.state = 'failed';
+      b.error = 'The Mac building your app disconnected. Try again.';
+      b.updatedAt = Date.now();
+      log(`Build ${b.buildId.slice(0, 8)} lost with ${hostId}`);
+    };
+    for (const b of this.deviceBuilds.values()) {
+      if (!lost(b)) continue;
+      fail(b);
+      this.scheduleDeviceBuildCleanup(b.buildId);
+    }
+    for (const b of this.appStoreBuilds.values()) {
+      if (!lost(b)) continue;
+      fail(b);
+      // It may have got further than we heard, or still be at it.
+      b.error =
+        'The Mac building your app disconnected. Look in App Store Connect before you submit again: the build may still arrive.';
+      this.scheduleAppStoreBuildCleanup(b.buildId);
     }
   }
 
@@ -285,7 +326,8 @@ export class Orchestrator {
     diagnostics?: BuildDiagnostic[];
   }): void {
     const record = this.deviceBuilds.get(msg.buildId);
-    if (!record) return;
+    // Agents repeat the result after a reconnect, and may be heard after we gave up.
+    if (!record || hasEnded(record)) return;
     record.updatedAt = Date.now();
 
     switch (msg.event) {
@@ -397,7 +439,7 @@ export class Orchestrator {
     diagnostics?: BuildDiagnostic[];
   }): void {
     const record = this.appStoreBuilds.get(msg.buildId);
-    if (!record) return;
+    if (!record || hasEnded(record)) return;
     record.updatedAt = Date.now();
 
     switch (msg.event) {

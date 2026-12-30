@@ -10,6 +10,9 @@ import {
 } from '@sim/shared';
 import { log, warn, err } from './log.js';
 
+// A connection can be dead for minutes before anyone notices.
+const KEEP_RESULT_MS = 15 * 60_000;
+
 export interface ControllerClientOptions {
   url: string;
   hostId: string;
@@ -38,6 +41,8 @@ export class ControllerClient {
   private reconnectTimer: NodeJS.Timeout | null = null;
   private getActiveSessions: () => string[];
   private closed = false;
+  /** Device and App Store builds, with the result once there is one. */
+  private builds = new Map<string, HostToController | null>();
 
   constructor(
     opts: ControllerClientOptions,
@@ -77,6 +82,7 @@ export class ControllerClient {
         type: 'hello',
         hostId: this.opts.hostId,
         hostToken: this.opts.hostToken,
+        builds: [...this.builds.keys()],
         capacity: {
           slots: this.opts.slots,
           deviceModels: ['iPhone-16-Pro', 'iPad-Pro'],
@@ -84,6 +90,7 @@ export class ControllerClient {
         },
         resources: collectResources(),
       });
+      for (const result of this.builds.values()) if (result) this.send(result);
 
       // Heartbeats keep cloudflared's WS idle timeout from killing the conn
       // and let the orchestrator notice us going dark.
@@ -152,6 +159,17 @@ export class ControllerClient {
       this.reconnectTimer = null;
       this.connect();
     }, this.opts.reconnectMs);
+  }
+
+  buildStarted(buildId: string): void {
+    this.builds.set(buildId, null);
+  }
+
+  /** Sends how a build ended, and again after a reconnect: the first may be lost. */
+  buildEnded(buildId: string, result: HostToController): void {
+    this.builds.set(buildId, result);
+    setTimeout(() => this.builds.delete(buildId), KEEP_RESULT_MS).unref();
+    this.send(result);
   }
 
   send(msg: HostToController): void {

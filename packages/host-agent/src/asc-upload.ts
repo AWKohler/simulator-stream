@@ -222,7 +222,14 @@ export async function uploadIpaToAppStoreConnect(
   let phase = 'AWAITING_UPLOAD';
   while (Date.now() < deadline) {
     await new Promise((r) => setTimeout(r, 5_000));
-    const status = await ascRequest(auth, 'GET', `/v1/buildUploads/${buildUploadId}`);
+    let status: Awaited<ReturnType<typeof ascRequest>>;
+    try {
+      status = await ascRequest(auth, 'GET', `/v1/buildUploads/${buildUploadId}`);
+    } catch (e) {
+      // The upload is already Apple's; failing to look at it doesn't undo that.
+      warn(`ASC buildUpload ${buildUploadId.slice(0, 8)} status: ${(e as Error).message}`);
+      continue;
+    }
     const stateObj = (status.data?.attributes?.state ?? {}) as {
       state?: string;
       errors?: { code?: string; description?: string }[];
@@ -241,6 +248,12 @@ export async function uploadIpaToAppStoreConnect(
       log(`ASC buildUpload ${buildUploadId.slice(0, 8)} state=${phase}`);
       return { buildUploadId, state: phase };
     }
+  }
+  if (phase === 'AWAITING_UPLOAD') {
+    throw new Error(
+      'The app was sent, but Apple has not confirmed that it arrived. Look in App Store ' +
+        'Connect, under TestFlight, before you submit again.',
+    );
   }
   // Still PROCESSING (not COMPLETE/FAILED yet) — the binary is uploaded and
   // accepted; Apple is finishing processing. Hand back to the platform poller.
