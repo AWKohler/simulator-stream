@@ -274,6 +274,7 @@ async function main(): Promise<void> {
     hints?: { scheme?: string; bundleId?: string },
   ): Promise<void> {
     const startedAt = Date.now();
+    client.buildStarted(buildId);
     client.send({
       type: 'device_build_event',
       buildId,
@@ -300,7 +301,7 @@ async function main(): Promise<void> {
       });
       const result = await build.done;
       const ipaBase64 = readFileSync(result.ipaPath).toString('base64');
-      client.send({
+      client.buildEnded(buildId, {
         type: 'device_build_event',
         buildId,
         event: 'succeeded',
@@ -314,7 +315,7 @@ async function main(): Promise<void> {
     } catch (e) {
       const error = e as Error & { diagnostics?: unknown };
       warn(`runDeviceBuild ${buildId} threw: ${error.message}`);
-      client.send({
+      client.buildEnded(buildId, {
         type: 'device_build_event',
         buildId,
         event: 'failed',
@@ -332,6 +333,7 @@ async function main(): Promise<void> {
     hints?: { scheme?: string; bundleId?: string },
   ): Promise<void> {
     const startedAt = Date.now();
+    client.buildStarted(buildId);
     client.send({
       type: 'app_store_build_event',
       buildId,
@@ -365,7 +367,7 @@ async function main(): Promise<void> {
         },
       });
       const result = await build.done;
-      client.send({
+      client.buildEnded(buildId, {
         type: 'app_store_build_event',
         buildId,
         event: 'succeeded',
@@ -377,7 +379,7 @@ async function main(): Promise<void> {
     } catch (e) {
       const error = e as Error & { diagnostics?: unknown };
       warn(`runAppStoreBuild ${buildId} threw: ${error.message}`);
-      client.send({
+      client.buildEnded(buildId, {
         type: 'app_store_build_event',
         buildId,
         event: 'failed',
